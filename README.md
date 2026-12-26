@@ -50,7 +50,7 @@
 │                              抽奖前先续期 token              │
 │                                      │                      │
 │                                      ▼                      │
-│                    POST /lottery/draw/16151                 │
+│                    POST /lottery/draw/<活动ID>              │
 │                      ├─ 成功 ──▶ 解析奖品名 ──▶ 写 history.csv │
 │                      └─ 失败 ──▶ 12:00:03 兜底一次           │
 └─────────────────────────────────────────────────────────────┘
@@ -115,7 +115,7 @@ python auto_draw.py schedule     # 常驻定时调度（备用，一般不用）
 正常情况下无需手动授权。若日志出现「连续续期失败」（例如长时间关机导致 token 过期且无法自动续回），按以下步骤重新抓包：
 
 1. 确认 mitmproxy 根证书已安装到 Windows 受信任根证书：
-   `C:\Users\35294\.mitmproxy\mitmproxy-ca-cert.cer`
+   `%USERPROFILE%\.mitmproxy\mitmproxy-ca-cert.cer`
 2. 将系统代理设为 `127.0.0.1:8080`，启动抓包：
    ```powershell
    python auto_draw.py capture
@@ -125,7 +125,7 @@ python auto_draw.py schedule     # 常驻定时调度（备用，一般不用）
 5. 验证：`python auto_draw.py check`
 
 > **为何使用电脑版微信**：Android 7+ 不信任用户手动安装的 CA 证书给微信使用，手机抓包会一直报证书错误；Windows 可将证书装入系统级受信任根证书，微信电脑版信任该证书。
-> `auth.json` 需包含 `X-Reuqest-platformId=2524453920`、`X-Request-Shopid=131001605882`、`X-Request-Product=X`。
+> `auth.json` 需包含 `X-Reuqest-platformId`、`X-Request-Shopid`、`X-Request-Product` 等请求头，具体值由抓包自动保存。
 
 ---
 
@@ -165,7 +165,7 @@ python auto_draw.py schedule     # 常驻定时调度（备用，一般不用）
 
 ## 活动规则
 
-数据来自服务端活动接口（`id=16151`，「幸运大转盘」，有效期至 `2026-12-31`）：
+数据来自服务端活动接口（「幸运大转盘」，有效期至 `2026-12-31`）：
 
 - **抽奖时段**：12:00–19:00
 - **抽奖次数**：每天 1 次
