@@ -1,0 +1,11 @@
+# 敏感凭据：微信授权 token，禁止上传
+auth.json
+captured.txt
+
+# 运行日志与产物
+logs/
+*.log
+
+# Python 缓存
+__pycache__/
+*.py[cod]
