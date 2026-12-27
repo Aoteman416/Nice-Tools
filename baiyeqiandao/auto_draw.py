@@ -455,6 +455,76 @@ def set_system_proxy(enable: bool) -> None:
         pass
 
 
+def _weixin_windows():
+    """返回所有可见的微信窗口句柄。"""
+    import ctypes
+    from ctypes import wintypes
+    u = ctypes.windll.user32
+    found = []
+    proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def cb(h, l):
+        if u.IsWindowVisible(h):
+            cls = ctypes.create_unicode_buffer(256)
+            u.GetClassNameW(h, cls, 256)
+            title = ctypes.create_unicode_buffer(256)
+            u.GetWindowTextW(h, title, 256)
+            if "Weixin" in cls.value or "微信" in title.value:
+                r = wintypes.RECT()
+                u.GetWindowRect(h, ctypes.byref(r))
+                found.append((h, (r.left, r.top, r.right, r.bottom)))
+        return True
+
+    u.EnumWindows(proc(cb), 0)
+    return u, found
+
+
+def _click(x: int, y: int) -> None:
+    import ctypes
+    u = ctypes.windll.user32
+    u.SetCursorPos(x, y)
+    time.sleep(0.2)
+    u.mouse_event(0x0002, 0, 0, 0, 0)
+    time.sleep(0.05)
+    u.mouse_event(0x0004, 0, 0, 0, 0)
+
+
+def _confirm_weixin_login() -> bool:
+    """若微信停在「进入微信」确认框，自动点掉它。返回是否点到。"""
+    u, wins = _weixin_windows()
+    for h, (l, t, r, b) in wins:
+        w, hgt = r - l, b - t
+        # 登录确认框是约 300x390 的小窗
+        if 200 < w < 400 and 300 < hgt < 460:
+            u.ShowWindow(h, 9)
+            u.SetForegroundWindow(h)
+            time.sleep(0.8)
+            _click(l + w // 2, t + int(hgt * 0.75))
+            time.sleep(2.0)
+            return True
+    return False
+
+
+def launch_weixin() -> bool:
+    """拉起电脑版微信并把窗口摆到固定位置，方便用户点链接。"""
+    import ctypes
+    u, wins = _weixin_windows()
+    if wins:
+        h = wins[0][0]
+        u.ShowWindow(h, 9)
+        u.SetForegroundWindow(h)
+        _confirm_weixin_login()
+        return True
+
+    for exe in (r"E:\Weixin\Weixin.exe",):
+        if Path(exe).exists():
+            subprocess.Popen([exe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(7)
+            _confirm_weixin_login()
+            return True
+    return False
+
+
 def do_refresh() -> None:
     """开机后一键开启 token：开代理+抓包，等用户在微信点一次链接，抓到新 token 后自动验证并收工。"""
     import ctypes  # noqa: F401
@@ -476,8 +546,8 @@ def do_refresh() -> None:
     old_token = load_auth()["token"] if AUTH_FILE.exists() else ""
     log("=" * 60)
     log("[refresh] 正在开启 token，请按提示操作：")
-    log("  1. 保持电脑版微信已登录")
-    log("  2. 我会自动打开抓包，然后在微信里点开「文件传输助手」里的抽奖链接（或扫海报码）")
+    log("  1. 电脑版微信会自动打开（如已运行则直接显示）")
+    log("  2. 在微信「文件传输助手」里点开那条抽奖链接（或扫海报码）")
     log("  3. 只需点一次，本脚本会自动抓取新 token、验证并关闭抓包")
     log("=" * 60)
 
@@ -486,9 +556,18 @@ def do_refresh() -> None:
         [mitmdump, "-s", str(Path(__file__).resolve()), "--listen-port", "8080"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
+    try:
+        time.sleep(2)
+        if launch_weixin():
+            log("[refresh] 微信已打开，请在「文件传输助手」里点开抽奖链接")
+        else:
+            log("[refresh] 未自动找到微信，请手动打开电脑版微信并点开抽奖链接")
+    except Exception as e:
+        log(f"[refresh] 拉起微信失败（{e}），请手动打开微信并点开抽奖链接")
+
     ok = False
     try:
-        for _ in range(90):  # 最多等 90 秒
+        for i in range(90):  # 最多等 90 秒
             time.sleep(1)
             if not AUTH_FILE.exists():
                 continue
@@ -506,6 +585,14 @@ def do_refresh() -> None:
                     break
                 else:
                     log("[refresh] 抓到新 token 但尚未通过验证，继续等待...")
+            elif i == 25:
+                # 若旧 token 本身仍可用（微信复用了登录态），无需重新授权
+                resp, body, err = request_json("GET", ACTIVITY_URL, cur)
+                if not err and resp is not None and resp.status_code == 200 \
+                        and isinstance(body, dict) and body.get("code") == 200:
+                    log("[refresh] 当前授权本来就有效，无需重新开启。可关闭本窗口。")
+                    ok = True
+                    break
     finally:
         set_system_proxy(False)
         proc.terminate()
