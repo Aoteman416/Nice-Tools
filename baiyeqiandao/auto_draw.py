@@ -133,17 +133,26 @@ def save_auth(headers: dict, source: str) -> None:
         log("[capture] 未发现 Authorization token，跳过保存")
         return
 
-    # 原样保存全部请求头（仅剔除逐跳头），避免漏掉服务端 filter 依赖的隐藏头
-    raw = {k: v for k, v in headers.items() if k.lower() not in DROP_HEADERS}
+    # 与现有凭据合并：保留已验证的关键头，仅用新抓到的内容覆盖，避免 header 丢失
+    old = {}
+    if AUTH_FILE.exists():
+        try:
+            old = json.loads(AUTH_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            old = {}
+    raw = dict(old.get("headers") or {})
+    for k, v in headers.items():
+        if k.lower() not in DROP_HEADERS:
+            raw[k] = v
     raw["Authorization"] = auth if auth.lower().startswith("bearer ") else f"Bearer {token}"
     raw.setdefault("Content-Type", "application/json;charset=UTF-8")
 
     data = {
         "activity_id": ACTIVITY_ID,
         "token": token,
-        "snbid": snbid,
-        "shopid": lower.get("x-request-shopid", ""),
-        "appid": lower.get("x-reuqest-appid", ""),
+        "snbid": snbid or old.get("snbid", ""),
+        "shopid": lower.get("x-request-shopid", "") or old.get("shopid", ""),
+        "appid": lower.get("x-reuqest-appid", "") or old.get("appid", ""),
         "headers": raw,
         "source": source,
         "updated_at": dt.datetime.now().isoformat(timespec="seconds"),
@@ -424,6 +433,90 @@ def response(flow) -> None:
         pass
 
 
+def set_system_proxy(enable: bool) -> None:
+    """开关 Windows 系统代理（HKCU Internet Settings）。"""
+    import winreg
+    key = winreg.OpenKey(
+        winreg.HKEY_CURRENT_USER,
+        r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        0, winreg.KEY_WRITE,
+    )
+    try:
+        winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 1 if enable else 0)
+        if enable:
+            winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, "127.0.0.1:8080")
+    finally:
+        winreg.CloseKey(key)
+    # 通知系统刷新代理设置
+    try:
+        ctypes.windll.wininet.InternetSetOptionW(0, 37, 0, 0)
+        ctypes.windll.wininet.InternetSetOptionW(0, 38, 0, 0)
+    except Exception:
+        pass
+
+
+def do_refresh() -> None:
+    """开机后一键开启 token：开代理+抓包，等用户在微信点一次链接，抓到新 token 后自动验证并收工。"""
+    import ctypes  # noqa: F401
+    try:
+        import mitmproxy  # noqa: F401
+    except ImportError:
+        log("[refresh] 缺少抓包依赖，请运行：python -m pip install mitmproxy")
+        return
+
+    candidates = [
+        shutil.which("mitmdump"),
+        str(Path(sys.executable).resolve().parent / "Scripts" / "mitmdump.exe"),
+    ]
+    mitmdump = next((p for p in candidates if p and Path(p).exists()), None)
+    if not mitmdump:
+        log("[refresh] 未找到 mitmdump.exe，请确认已安装 mitmproxy")
+        return
+
+    old_token = load_auth()["token"] if AUTH_FILE.exists() else ""
+    log("=" * 60)
+    log("[refresh] 正在开启 token，请按提示操作：")
+    log("  1. 保持电脑版微信已登录")
+    log("  2. 我会自动打开抓包，然后在微信里点开「文件传输助手」里的抽奖链接（或扫海报码）")
+    log("  3. 只需点一次，本脚本会自动抓取新 token、验证并关闭抓包")
+    log("=" * 60)
+
+    set_system_proxy(True)
+    proc = subprocess.Popen(
+        [mitmdump, "-s", str(Path(__file__).resolve()), "--listen-port", "8080"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    ok = False
+    try:
+        for _ in range(90):  # 最多等 90 秒
+            time.sleep(1)
+            if not AUTH_FILE.exists():
+                continue
+            try:
+                cur = load_auth()
+            except Exception:
+                continue
+            if cur.get("token") and cur["token"] != old_token:
+                # 验证新 token 是否真的可用
+                resp, body, err = request_json("GET", ACTIVITY_URL, cur)
+                if not err and resp is not None and resp.status_code == 200 \
+                        and isinstance(body, dict) and body.get("code") == 200:
+                    log("[refresh] 新 token 验证通过，授权已开启！可关闭本窗口。")
+                    ok = True
+                    break
+                else:
+                    log("[refresh] 抓到新 token 但尚未通过验证，继续等待...")
+    finally:
+        set_system_proxy(False)
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+    if not ok:
+        log("[refresh] 90 秒内未获得有效授权，已自动关闭抓包。请重试或检查微信是否正常打开链接。")
+
+
 def do_selftest() -> None:
     """用模拟服务端响应端到端验证整条链路（不碰真实接口、不污染正式日志）。"""
     import tempfile
@@ -495,6 +588,7 @@ def main() -> None:
     p_draw.add_argument("--now", action="store_true", help="立即执行，不等 12 点（调试用）")
     sub.add_parser("schedule", help="常驻定时调度（备用）")
     sub.add_parser("keepalive", help="续期 token（保活任务用）")
+    sub.add_parser("refresh", help="开机一键开启 token（自动抓包+验证+收工）")
     sub.add_parser("selftest", help="模拟端到端自测（不碰真实接口）")
     args = parser.parse_args()
 
@@ -510,6 +604,8 @@ def main() -> None:
         do_schedule()
     elif args.cmd == "keepalive":
         do_keepalive()
+    elif args.cmd == "refresh":
+        do_refresh()
     elif args.cmd == "selftest":
         do_selftest()
 

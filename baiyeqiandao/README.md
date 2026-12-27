@@ -93,6 +93,16 @@ Get-ScheduledTaskInfo BaiyeDailyDraw
 
 **日常使用**：只需保持电脑开机并联网（插电不睡眠）。显示器熄灭不影响任务执行。
 
+### 开机后开启 token（如关机过夜）
+
+微信授权 token 每 2 小时过期，且过期后无法靠 `refresh-token` 自动续回。如果电脑曾关机超过 2 小时，开机后需手动开启一次 token：
+
+- 双击桌面上的「**开启抽奖token.bat**」（或本目录的 `开启token.bat`）
+- 保持电脑版微信已登录，等它自动开启抓包后，在微信里点开「文件传输助手」里的抽奖链接（或扫海报码）一次
+- 脚本会自动抓取新 token、验证有效、关闭抓包与代理，看到「授权已开启」即可关闭窗口
+
+> 若当天电脑一直不关机，保活任务会持续续期，无需执行此步骤。
+
 ---
 
 ## 使用说明
@@ -104,6 +114,7 @@ cd E:\MyCode\baiyeqiandao
 
 python auto_draw.py check        # 检查授权与活动状态
 python auto_draw.py keepalive    # 立即续期 token
+python auto_draw.py refresh      # 一键开启 token（自动抓包+验证+收工，对应桌面 bat）
 python auto_draw.py draw --now   # 立即执行一次真实抽奖（调试用）
 python auto_draw.py selftest     # 端到端模拟自测（不碰真实接口、不写正式日志）
 python auto_draw.py capture      # 抓包重新获取授权凭据
